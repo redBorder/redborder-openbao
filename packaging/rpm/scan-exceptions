@@ -1,0 +1,8 @@
+# Known files that still hold a secret value: 'rb_openbao scan' lists them as known, not as a failure.
+# One path or glob per line ("*" within a directory, a trailing "/**" for everything below it).
+/etc/cinc-project/cinc-server.rb
+/etc/cinc-project/cinc-server-running.json
+/opt/cinc-project/embedded/nodes/*.json
+/var/opt/cinc-project/opensearch/**
+/var/minio/data/.minio.sys/**
+/var/log/logstash/logstash-plain.log

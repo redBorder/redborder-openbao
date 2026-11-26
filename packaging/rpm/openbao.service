@@ -1,0 +1,33 @@
+[Unit]
+Description=OpenBao - A tool for managing secrets
+Documentation=https://openbao.org/docs/
+Requires=network-online.target
+After=network-online.target
+ConditionFileNotEmpty=/etc/openbao/openbao.hcl
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Upstream unit without the EnvironmentFile; cookbook-openbao adds a drop-in (RuntimeDirectory)
+[Service]
+Type=notify
+User=openbao
+Group=openbao
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+SecureBits=keep-caps
+CapabilityBoundingSet=CAP_SYSLOG
+NoNewPrivileges=yes
+ExecStart=/usr/bin/bao server -config=/etc/openbao/openbao.hcl
+ExecReload=/bin/kill --signal HUP $MAINPID
+KillMode=process
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+MemorySwapMax=0
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
