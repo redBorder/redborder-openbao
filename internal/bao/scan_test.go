@@ -56,6 +56,12 @@ func TestAccessKeyIDsAreNotSecret(t *testing.T) {
 	if !isSecretField("s3_secret_key_id") || !isSecretField("pass") || !isSecretField("key") {
 		t.Fatal("secret fields must be scanned")
 	}
+	if isSecretValue("vault", "hash_key", "yourenterprisekey") {
+		t.Fatal("default vault hash_key placeholder must not be scanned")
+	}
+	if !isSecretValue("vault", "hash_key", "customHashKey123") {
+		t.Fatal("custom vault hash_key must be scanned")
+	}
 }
 
 func TestExceptions(t *testing.T) {

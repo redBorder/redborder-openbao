@@ -32,7 +32,7 @@ func CollectSecrets(ctx context.Context, c *api.Client) (map[string][]byte, erro
 	out := map[string][]byte{}
 	for path, data := range all {
 		for f, v := range data {
-			if str, ok := v.(string); ok && len(str) >= 8 && isSecretField(f) {
+			if str, ok := v.(string); ok && len(str) >= 8 && isSecretValue(path, f, str) {
 				out[path+"/"+f] = []byte(str)
 			}
 		}
@@ -108,6 +108,15 @@ func Scan(roots, skip []string, secrets map[string][]byte) ([]Finding, error) {
 // isSecretField: S3 access key IDs are user names (they show up in access logs), not secrets.
 func isSecretField(name string) bool {
 	return !strings.Contains(name, "access_key")
+}
+
+// isSecretValue excludes non-secret placeholders shipped in public RPM files.
+func isSecretValue(path, field, val string) bool {
+	if !isSecretField(field) {
+		return false
+	}
+	// default placeholder from cookbook-rsyslog / rb_configure_leader.sh
+	return !(path == "vault" && field == "hash_key" && val == "yourenterprisekey")
 }
 
 // ExceptionsFile lists known files that still hold a secret value (path or glob per line).
