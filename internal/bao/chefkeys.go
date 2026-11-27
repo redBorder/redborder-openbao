@@ -25,24 +25,15 @@ var (
 
 var clientKeyLine = regexp.MustCompile(`(?m)^client_key .*$`)
 
-// StoreChefKeys runs once OpenBao is usable on this node (init, unseal): the node's Chef client key goes into
-// OpenBao if it is not there yet, and keys still in /etc/chef move to /run (a manager joined during a migration).
+// StoreChefKeys runs once OpenBao is usable on this node (init, unseal): the node's Chef client key and the data
+// bag key go into OpenBao if they are not there yet, and keys still in /etc/chef move to /run (a migration, or a
+// manager joined during one). Both are stored before the move: /run alone is lost at the next reboot.
 func StoreChefKeys(ctx context.Context, c *api.Client, host string) error {
-	name := certSeedPrefix + "chef_client_" + host
-	if _, err := c.KVv2(KVMount).Get(ctx, name); errors.Is(err, api.ErrSecretNotFound) {
-		src := chefClientKeyRun
-		if isRegular(chefClientKeyEtc) {
-			src = chefClientKeyEtc
-		}
-		pem, err := os.ReadFile(src)
-		if err != nil {
-			return nil // not registered with the Chef server yet: the next unseal stores it
-		}
-		if _, err := c.KVv2(KVMount).Put(ctx, name, map[string]interface{}{"key": string(pem)}); err != nil {
-			return fmt.Errorf("store the Chef client key: %w", err)
-		}
-	} else if err != nil {
-		return err
+	if err := storeKeyOnce(ctx, c, certSeedPrefix+"chef_client_"+host, chefClientKeyEtc, chefClientKeyRun); err != nil {
+		return fmt.Errorf("store the Chef client key: %w", err)
+	}
+	if err := storeKeyOnce(ctx, c, certSeedPrefix+"data_bag_secret", chefDataBagKeyEtc, chefDataBagKeyRun); err != nil {
+		return fmt.Errorf("store the data bag key: %w", err)
 	}
 	for _, k := range [][2]string{{chefClientKeyEtc, chefClientKeyRun}, {chefDataBagKeyEtc, chefDataBagKeyRun}} {
 		if err := moveToRun(k[0], k[1]); err != nil {
@@ -55,6 +46,23 @@ func StoreChefKeys(ctx context.Context, c *api.Client, host string) error {
 	}
 	// chef-client refuses to read its key through a symlink
 	return os.WriteFile(chefClientRB, clientKeyLine.ReplaceAll(rb, []byte(`client_key       "`+chefClientKeyRun+`"`)), 0o644)
+}
+
+// storeKeyOnce puts the key file (still in /etc, or already in /run) into KV name unless OpenBao has it.
+func storeKeyOnce(ctx context.Context, c *api.Client, name, etc, run string) error {
+	if _, err := c.KVv2(KVMount).Get(ctx, name); !errors.Is(err, api.ErrSecretNotFound) {
+		return err
+	}
+	src := run
+	if isRegular(etc) {
+		src = etc
+	}
+	key, err := os.ReadFile(src)
+	if err != nil {
+		return nil // not there yet (e.g. not registered with the Chef server): the next unseal stores it
+	}
+	_, err = c.KVv2(KVMount).Put(ctx, name, map[string]interface{}{"key": string(key)})
+	return err
 }
 
 func isRegular(path string) bool {

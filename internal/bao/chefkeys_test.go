@@ -29,9 +29,10 @@ func TestStoreChefKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s, err := c.KVv2(KVMount).Get(ctx, "cert_chef_client_m1")
-	if err != nil || s.Data["key"] != "PEM" {
-		t.Fatalf("kv: %v %v", err, s)
+	for name, want := range map[string]string{"cert_chef_client_m1": "PEM", "cert_data_bag_secret": "DBK"} {
+		if s, err := c.KVv2(KVMount).Get(ctx, name); err != nil || s.Data["key"] != want {
+			t.Fatalf("kv %s: %v %v", name, err, s)
+		}
 	}
 	for etc, run := range map[string]string{chefClientKeyEtc: chefClientKeyRun, chefDataBagKeyEtc: chefDataBagKeyRun} {
 		if to, err := os.Readlink(etc); err != nil || to != run {
@@ -40,5 +41,16 @@ func TestStoreChefKeys(t *testing.T) {
 	}
 	if rb, _ := os.ReadFile(chefClientRB); !strings.Contains(string(rb), `client_key       "`+chefClientKeyRun+`"`) || !strings.Contains(string(rb), "log_level") {
 		t.Fatalf("client.rb: %s", rb)
+	}
+
+	// keys already moved to /run but missing in OpenBao (an earlier version only stored the client key)
+	if err := c.KVv2(KVMount).DeleteMetadata(ctx, "cert_data_bag_secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreChefKeys(ctx, c, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := c.KVv2(KVMount).Get(ctx, "cert_data_bag_secret"); err != nil || s.Data["key"] != "DBK" {
+		t.Fatalf("data bag key from /run: %v %v", err, s)
 	}
 }
