@@ -131,6 +131,16 @@ func S3RootRotation(nodes []string, run NodeExec) Rotation {
 			if op == "chef-s3" && len(errs) == 0 {
 				errs = append(errs, fmt.Errorf("no manager updated the Chef server (cookbook downloads fail): run 'rb_openbao internal rotate-node chef-s3' on the Chef server manager"))
 			}
+			if len(errs) > 0 {
+				return errors.Join(errs...)
+			}
+			// the secrets file can change again after an erchef restart above (seen during rotate --all): erchef
+			// then signs cookbook downloads with the old key. Restart it once more, after the final file is rendered.
+			for _, n := range nodes {
+				if _, err := run(ctx, n, nv+"\n", "chef-s3-restart"); err != nil {
+					errs = append(errs, fmt.Errorf("chef server on %s: %w", nodeName(n), err))
+				}
+			}
 			return errors.Join(errs...)
 		},
 	}

@@ -302,6 +302,10 @@ func TestS3RootRotation(t *testing.T) {
 	if !f.called(":chef-s3") || f.called("192.0.2.41:chef-s3") || f.stdin["192.0.2.41:chef-s3-restart"] != nv+"\n" {
 		t.Fatalf("chef calls %v", f.calls)
 	}
+	// erchef restarts once more on every manager, after the update: the secrets file may change after the first one
+	if last := f.calls[len(f.calls)-2:]; last[0] != ":chef-s3-restart" || last[1] != "192.0.2.41:chef-s3-restart" {
+		t.Fatalf("final erchef restarts missing: %v", f.calls)
+	}
 	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
 		t.Fatal("temp mcli config left behind")
 	}
