@@ -93,7 +93,7 @@ func cmdRotate(args []string) error {
 				failed = append(failed, n)
 				continue
 			}
-			r = bao.S3MalwareRotation(access)
+			r = bao.S3MalwareRotation(access, nodes, runNode)
 		case isPg:
 			if pgPrimary == "" {
 				if pgPrimary, err = bao.PgPrimary(ctx); err != nil {

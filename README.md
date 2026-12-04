@@ -41,7 +41,7 @@ A new service gets its secrets from OpenBao through its cookbook: `openbao_secre
 | A secret, not rotated | Nothing here | None |
 | A secret only it uses, such as a signing key | Its KV path to `rotatable` in `cmd/rb_openbao/rotate.go`; the value must be in a field named `secret` | One line |
 | Its own PostgreSQL user | Its KV path and role to `PgRoles` in `internal/bao/postgresql.go`, and the path to `rotatable` | Two lines |
-| It checks a password that other services use, like Redis or MinIO | A `Rotation` in `internal/bao`: apply the new password on the server, undo it on failure, drop the old one | A new file |
+| It checks a password that other services use, like Redis or SeaweedFS | A `Rotation` in `internal/bao`: apply the new password on the server, undo it on failure, drop the old one | A new file |
 
 After a rotation the agent renders the new value and restarts the units of the `openbao_secret_file`.
 

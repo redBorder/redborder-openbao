@@ -171,133 +171,54 @@ func TestVrrpNodeSide(t *testing.T) {
 	}
 }
 
-// mcli fixture: config dir with root aliases for two managers, "local" and "malware"
-func fakeMcliConfig(t *testing.T) {
-	t.Helper()
-	mcliConfigDir, runDir = t.TempDir(), t.TempDir()
-	alias := func(url, ak, sk string) map[string]string {
-		return map[string]string{"url": url, "accessKey": ak, "secretKey": sk, "api": "s3v4", "path": "auto"}
-	}
-	cfg := mcliConfig{Version: "10", Aliases: map[string]map[string]string{
-		"local":   alias("http://localhost:9000", "rootuser", "oldroot"),
-		"malware": alias("http://malware.s3.service:9000", "malwareuser", "oldmal"),
-		"rb-a":    alias("http://rb-a.cluster:9000", "rootuser", "oldroot"),
-		"rb-b":    alias("http://rb-b.cluster:9000", "rootuser", "oldroot"),
-	}}
-	raw, _ := json.Marshal(cfg)
-	if err := os.WriteFile(filepath.Join(mcliConfigDir, "config.json"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+// fakeS3Nodes answers s3-ready like a manager whose filer runs key; chef-s3 like the Chef server manager.
+type fakeS3Nodes struct {
+	fakeNodes
+	key     map[string]string // node -> key its SeaweedFS runs
+	pending int               // s3-ready calls with a new key that fail before the agent re-rendered
 }
 
-func TestS3MalwareRotation(t *testing.T) {
-	c := rootServer(t)
-	ctx := context.Background()
-	fakeMcliConfig(t)
-	if _, err := c.KVv2(KVMount).Put(ctx, "s3_malware", map[string]interface{}{
-		"s3_malware_access_key_id": "malwareuser", "s3_malware_secret_key_id": "oldmal"}); err != nil {
-		t.Fatal(err)
+func (f *fakeS3Nodes) run(ctx context.Context, n, stdin string, op ...string) (string, error) {
+	out, err := f.fakeNodes.run(ctx, n, stdin, op...)
+	if op[0] != "s3-ready" {
+		return out, err
 	}
-	users := `{"status":"success","accessKey":"other","policyName":"x"}` + "\n" +
-		`{"status":"success","accessKey":"malwareuser","policyName":"malware-policy","userStatus":"enabled"}` + "\n"
-	var adds []string
-	var argv []string
-	mcli = func(_ context.Context, dir, stdin string, args ...string) (string, error) {
-		argv = append(argv, args...)
-		if dir != mcliConfigDir {
-			t.Errorf("config dir %s", dir)
-		}
-		if strings.Join(args, " ") == "--json admin user list rb-a" {
-			return users, nil
-		}
-		if strings.Join(args, " ") == "admin user add rb-a" {
-			adds = append(adds, stdin)
-			return "", nil
-		}
-		return "", errors.New("unexpected")
+	v := strings.TrimSuffix(stdin, "\n")
+	if f.key[n] == v {
+		return "", nil
 	}
-	var vault string
-	malwareVault = func(_ context.Context, keys string) error { vault = keys; return nil }
-
-	if err := Rotate(ctx, c, S3MalwareRotation("malwareuser")); err != nil {
-		t.Fatal(err)
+	if f.pending > 0 {
+		f.pending--
+		return "", errors.New("s3.json not re-rendered yet")
 	}
-	nv := kvField(t, c, "s3_malware", "s3_malware_secret_key_id")
-	if len(nv) != 40 || len(adds) != 1 || adds[0] != "malwareuser\n"+nv+"\n" {
-		t.Fatalf("adds %d, kv len %d", len(adds), len(nv))
-	}
-	var v map[string]string
-	if json.Unmarshal([]byte(vault), &v) != nil || v["s3_malware_access_key_id"] != "malwareuser" || v["s3_malware_secret_key_id"] != nv {
-		t.Fatal("vault not updated with the new key")
-	}
-	if strings.Contains(strings.Join(argv, " "), nv) || strings.Contains(strings.Join(argv, " "), "malwareuser") {
-		t.Fatal("value in argv")
-	}
-
-	// user missing: 'user add' would create one without policy -> refused, KV unchanged
-	users = `{"status":"success","accessKey":"other"}`
-	adds = nil
-	if err := Rotate(ctx, c, S3MalwareRotation("malwareuser")); err == nil || len(adds) != 0 || kvField(t, c, "s3_malware", "s3_malware_secret_key_id") != nv {
-		t.Fatalf("missing user: %v", err)
-	}
+	f.key[n] = v
+	return "", nil
 }
 
 func TestS3RootRotation(t *testing.T) {
 	pollInterval = 10 * time.Millisecond
 	c := rootServer(t)
 	ctx := context.Background()
-	fakeMcliConfig(t)
 	if _, err := c.KVv2(KVMount).Put(ctx, "s3", map[string]interface{}{
 		"s3_access_key_id": "rootuser", "s3_secret_key_id": "oldroot"}); err != nil {
 		t.Fatal(err)
 	}
-	down := map[string]bool{}
-	var tmp string
-	checks := 0
-	var argv []string
-	mcli = func(_ context.Context, dir, _ string, args ...string) (string, error) {
-		argv = append(argv, args...)
-		a := args[len(args)-1]
-		if strings.Join(args[:2], " ") != "admin info" || a == "local" || a == "malware" {
-			t.Errorf("unexpected mcli %v", args)
-		}
-		if dir == mcliConfigDir { // current key
-			if down[a] {
-				return "", errors.New("down")
-			}
-			return "ok", nil
-		}
-		tmp = dir
-		fi, err := os.Stat(filepath.Join(dir, "config.json"))
-		if err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("temp config: %v", err)
-		}
-		raw, _ := os.ReadFile(filepath.Join(dir, "config.json"))
-		var cfg mcliConfig
-		_ = json.Unmarshal(raw, &cfg)
-		if cfg.Aliases[a]["accessKey"] != "rootuser" || cfg.Aliases[a]["secretKey"] != kvField(t, c, "s3", "s3_secret_key_id") {
-			return "", errors.New("access denied")
-		}
-		checks++
-		if checks < 3 { // MinIO not restarted yet
-			return "", errors.New("access denied")
-		}
-		return "ok", nil
-	}
+	s3ok := 0
+	s3cmdCheck = func(context.Context) error { s3ok++; return nil }
 
-	// one MinIO down: refused, KV unchanged, Chef untouched
-	down["rb-b"] = true
-	f := &fakeNodes{}
-	if err := Rotate(ctx, c, S3RootRotation([]string{"", "192.0.2.41"}, f.run)); err == nil || len(f.calls) != 0 || kvField(t, c, "s3", "s3_secret_key_id") != "oldroot" {
-		t.Fatalf("down: %v", err)
+	// one SeaweedFS with another key: refused, KV unchanged, Chef untouched
+	f := &fakeS3Nodes{key: map[string]string{"": "oldroot", "192.0.2.41": "stale"}}
+	nodes := []string{"", "192.0.2.41"}
+	if err := Rotate(ctx, c, S3RootRotation(nodes, f.run)); err == nil || f.called(":chef-s3") || kvField(t, c, "s3", "s3_secret_key_id") != "oldroot" {
+		t.Fatalf("stale node: %v", err)
 	}
-	down["rb-b"] = false
-	if err := Rotate(ctx, c, S3RootRotation([]string{"", "192.0.2.41"}, f.run)); err != nil {
+	f = &fakeS3Nodes{key: map[string]string{"": "oldroot", "192.0.2.41": "oldroot"}, pending: 3}
+	if err := Rotate(ctx, c, S3RootRotation(nodes, f.run)); err != nil {
 		t.Fatal(err)
 	}
 	nv := kvField(t, c, "s3", "s3_secret_key_id")
-	if len(nv) != 40 || kvField(t, c, "s3", "s3_access_key_id") != "rootuser" {
-		t.Fatalf("kv len %d", len(nv))
+	if len(nv) != 40 || kvField(t, c, "s3", "s3_access_key_id") != "rootuser" || f.key[""] != nv || f.key["192.0.2.41"] != nv || s3ok == 0 {
+		t.Fatalf("kv len %d, nodes %v", len(nv), f.key)
 	}
 	if !f.called(":chef-s3") || f.called("192.0.2.41:chef-s3") || f.stdin["192.0.2.41:chef-s3-restart"] != nv+"\n" {
 		t.Fatalf("chef calls %v", f.calls)
@@ -306,17 +227,65 @@ func TestS3RootRotation(t *testing.T) {
 	if last := f.calls[len(f.calls)-2:]; last[0] != ":chef-s3-restart" || last[1] != "192.0.2.41:chef-s3-restart" {
 		t.Fatalf("final erchef restarts missing: %v", f.calls)
 	}
-	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
-		t.Fatal("temp mcli config left behind")
+}
+
+func TestS3MalwareRotation(t *testing.T) {
+	pollInterval = 10 * time.Millisecond
+	c := rootServer(t)
+	ctx := context.Background()
+	if _, err := c.KVv2(KVMount).Put(ctx, "s3_malware", map[string]interface{}{
+		"s3_malware_access_key_id": "malwareuser", "s3_malware_secret_key_id": "oldmal"}); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(argv, " "), nv) {
-		t.Fatal("value in argv")
+	var vault string
+	malwareVault = func(_ context.Context, keys string) error { vault = keys; return nil }
+	f := &fakeS3Nodes{key: map[string]string{"": "oldmal", "192.0.2.41": "oldmal"}, pending: 1}
+	if err := Rotate(ctx, c, S3MalwareRotation("malwareuser", []string{"", "192.0.2.41"}, f.run)); err != nil {
+		t.Fatal(err)
+	}
+	nv := kvField(t, c, "s3_malware", "s3_malware_secret_key_id")
+	var v map[string]string
+	if len(nv) != 40 || f.key["192.0.2.41"] != nv || json.Unmarshal([]byte(vault), &v) != nil ||
+		v["s3_malware_access_key_id"] != "malwareuser" || v["s3_malware_secret_key_id"] != nv {
+		t.Fatal("vault or nodes not updated with the new key")
 	}
 }
 
-func TestMcliHasUser(t *testing.T) {
-	if mcliHasUser("not json", "a") || !mcliHasUser(`{"accessKey":"b"}{"accessKey":"a"}`, "a") {
-		t.Fatal()
+func TestS3ReadyNodeSide(t *testing.T) {
+	ctx := context.Background()
+	seaweedS3JSON = filepath.Join(t.TempDir(), "s3.json")
+	if err := os.WriteFile(seaweedS3JSON, []byte(`{"identities":[{"credentials":[{"accessKey":"a","secretKey":"newkey"}]}]}`), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	enabled, active, started := "enabled", "active", time.Now().Add(time.Minute).Unix()
+	systemctl = func(_ context.Context, a ...string) (string, error) {
+		switch a[0] {
+		case "is-enabled":
+			return enabled, nil
+		case "is-active":
+			return active, nil
+		case "show":
+			return "@" + strconv.FormatInt(started, 10), nil
+		}
+		return "", nil
+	}
+	if err := S3Ready(ctx, "newkey"); err != nil {
+		t.Fatal(err)
+	}
+	if S3Ready(ctx, "newke") == nil || S3Ready(ctx, "") == nil {
+		t.Fatal("prefix or empty key accepted")
+	}
+	started = time.Now().Add(-time.Hour).Unix() // running since before the render
+	if S3Ready(ctx, "newkey") == nil {
+		t.Fatal("filer not restarted but ready")
+	}
+	active = "failed"
+	if S3Ready(ctx, "newkey") == nil {
+		t.Fatal("failed filer accepted")
+	}
+	enabled = "disabled" // no S3 on this manager
+	if err := S3Ready(ctx, "other"); err != nil {
+		t.Fatal(err)
 	}
 }
 

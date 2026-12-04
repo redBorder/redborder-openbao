@@ -4,5 +4,3 @@
 /etc/cinc-project/cinc-server-running.json
 /opt/cinc-project/embedded/nodes/*.json
 /var/opt/cinc-project/opensearch/**
-/var/minio/data/.minio.sys/**
-/var/log/logstash/logstash-plain.log

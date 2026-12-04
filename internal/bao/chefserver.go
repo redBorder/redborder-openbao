@@ -58,7 +58,7 @@ var (
 	chefServerCtlBin = "/usr/bin/cinc-server-ctl"
 )
 
-// ChefS3 (node side) puts the new MinIO root password into the Chef server's secrets store.
+// ChefS3 (node side) puts the new S3 admin key into the Chef server's secrets store.
 func ChefS3(ctx context.Context, pass string) (string, error) {
 	ctl, err := chefCtl()
 	if err != nil || ctl == "" {

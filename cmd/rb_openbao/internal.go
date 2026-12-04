@@ -197,7 +197,7 @@ func recoverWipe() error {
 // rotateNode runs the per-manager steps of 'rotate'. Values come on stdin, never in argv.
 func rotateNode(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: rb_openbao internal rotate-node vrrp-state|vrrp-hold|vrrp-release|vrrp-ready[-active]|chef-s3[-restart]")
+		return errors.New("usage: rb_openbao internal rotate-node vrrp-state|vrrp-hold|vrrp-release|vrrp-ready[-active]|s3-ready|chef-s3[-restart]")
 	}
 	switch args[0] {
 	case "vrrp-state":
@@ -216,6 +216,12 @@ func rotateNode(ctx context.Context, args []string) error {
 			return fmt.Errorf("%s: the new password on stdin", args[0])
 		}
 		return bao.VrrpReady(ctx, v, args[0] == "vrrp-ready-active")
+	case "s3-ready":
+		v, err := stdinValue()
+		if err != nil {
+			return err
+		}
+		return bao.S3Ready(ctx, v)
 	case "chef-s3", "chef-s3-restart":
 		v, err := stdinValue()
 		if err != nil {
